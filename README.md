@@ -72,6 +72,30 @@ markdownlint-cli2 --fix "**/*.md"
 go test ./...
 ```
 
+### Hint script
+
+`scripts/hint_solver.py` is a standalone Python 3 script with no dependencies.
+It explains the next logical step for a puzzle, the way a person would solve it.
+The Go app doesn't call it; it's a reference for the human-style solving logic.
+
+```sh
+# Show the next step
+python3 scripts/hint_solver.py 634001075928457361007300408245708000390504782870900504002003049009045000483000150
+
+# Apply your pencil marks first, then show the next step
+python3 scripts/hint_solver.py GRID --notes notes.json
+
+# Apply steps until the puzzle is solved or stuck
+python3 scripts/hint_solver.py GRID --solve
+```
+
+- `GRID` is 81 digits read row by row, with `0` or `.` for an empty cell
+- `notes.json` maps cells to pencil marks, such as `{"r1c3": "789"}`
+- Cells are named `rXcY`, row and column counted from 1 at the top left
+- It tries techniques from simplest to hardest: singles, pointing, claiming,
+  naked and hidden subsets, X-wing, swordfish, XY-wing, W-wing, chains, and
+  "what if" contradictions
+
 ### Logging
 
 - Logging uses the OpenTelemetry Logs SDK directly

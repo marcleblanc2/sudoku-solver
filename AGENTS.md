@@ -55,6 +55,9 @@ sudoku-solver/
 │   ├── extractor/               # image → 9x9 grid (OCR)
 │   ├── renderer/                # solved grid → output image
 │   └── web/                     # HTTP server, templates, static assets
+├── scripts/
+│   ├── build_test_binary.sh     # lint, test, build, smoke test
+│   └── hint_solver.py           # standalone human-style hint script (Python, not called by the app)
 └── testdata/                    # test fixtures (sample puzzle images)
 ```
 
