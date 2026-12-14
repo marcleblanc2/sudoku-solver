@@ -96,10 +96,11 @@ python3 scripts/hint_solver.py GRID --solve
   idea, how to spot it by hand, and why it's safe, so you can read the script
   to learn
 - Techniques, simplest first: naked single, hidden single, pointing, claiming,
-  naked pair, hidden pair, naked triple, naked quad, X-wing, finned X-wing,
-  2-string kite, XY-wing, XYZ-wing, W-wing, swordfish, finned swordfish, simple
-  colouring, unique rectangle (types 1, 2 and 4), Sue de Coq, 3D Medusa, ALS-XZ,
-  alternating inference chain, and what-if contradiction
+  naked pair, hidden pair, naked triple, naked quad, hidden triple, hidden quad,
+  X-wing, finned X-wing, 2-string kite, XY-wing, XYZ-wing, W-wing, swordfish,
+  finned swordfish, simple colouring, unique rectangle (types 1 to 4), Sue de
+  Coq, 3D Medusa, ALS-XZ, alternating inference chain, cell forcing chain, and
+  what-if contradiction
 - Unique rectangles assume the puzzle has exactly one solution
 
 ### Logging

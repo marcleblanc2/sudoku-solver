@@ -428,6 +428,60 @@ def hidden_pair(b):
     return None
 
 
+def _hidden_subset(b, size, label):
+    """Shared logic for hidden triples and quads (see those functions)."""
+    for unit in UNITS:
+        missing = [d for d in DIGITS if b.places(unit, d)]
+        for digits in combinations(missing, size):
+            cells = sorted({i for d in digits for i in b.places(unit, d)})
+            if len(cells) != size:
+                continue
+            rm = [(i, d) for i in cells for d in b.cand[i] - set(digits)]
+            if rm:
+                return Hint(
+                    label,
+                    f"in {unit_name(unit)}, {list(digits)} can only go in "
+                    f"{names(cells)}, so those cells hold only those digits",
+                    remove=rm,
+                )
+    return None
+
+
+def hidden_triple(b):
+    """Three digits that fit only in the same three cells of a unit.
+
+    Idea:
+        Same as a hidden pair, with three digits and three cells. In a row,
+        if 2, 5 and 7 can only go in r3c1, r3c4 and r3c8 (not every digit
+        needs all three cells, but together they use only those three),
+        then those three cells hold 2, 5 and 7. Erase every other digit from
+        them.
+
+    How to spot it:
+        In a unit, list where each still-missing digit can go. Look for three
+        digits whose places, put together, are only three cells. Hidden
+        triples are hard to see, because the cells look busy. Checking
+        digits with only two or three places is a good start.
+    """
+    return _hidden_subset(b, 3, "hidden triple")
+
+
+def hidden_quad(b):
+    """Four digits that fit only in the same four cells of a unit.
+
+    Idea:
+        The same again, with four digits and four cells. Every naked subset
+        has a matching hidden subset in the rest of the unit, so a hidden
+        quad in a unit with eight empty cells is the same thing as a naked
+        quad in the other four. Look for whichever is smaller.
+
+    How to spot it:
+        In a unit, look for four digits whose places, put together, are only
+        four cells.
+    """
+    return _hidden_subset(b, 4, "hidden quad")
+
+
 # =============================================================================
 # Level 4: single-digit patterns
 # Look at one digit at a time and how its possible places connect.
@@ -933,6 +987,60 @@ def unique_rectangle_type_2(b):
     return None
 
 
+def unique_rectangle_type_3(b):
+    """The extra digits in two corners act like one cell in a naked subset.
+
+    Idea:
+        Relies on the puzzle having one solution (see type 1).
+        Two corners of the rectangle are exactly {A,B}. The other two share
+        a row, column or box, and have extra digits, say 3 and 7. To avoid
+        the deadly pattern, at least one of them holds an extra digit. So,
+        within their shared unit, the pair behaves like a single cell whose
+        candidates are {3,7}. If that "virtual cell" and another cell such as
+        {3,7} form a naked pair, then 3 and 7 are used up in the unit, just
+        as with any naked pair. The same works for larger subsets.
+
+    How to spot it:
+        Find a rectangle with two {A,B} corners, where the other two
+        corners share a unit. Write down their extra digits. Then look in
+        that unit for cells that use only those extras (plus at most a few
+        more, for a triple or quad). Treat the two corners as one cell and
+        check for a naked subset.
+    """
+    for cells, a, z in _unique_rectangles(b):
+        extra = [i for i in cells if b.cand[i] != {a, z}]
+        if len(extra) != 2:
+            continue
+        p, q = extra
+        virtual = (b.cand[p] | b.cand[q]) - {a, z}
+        for unit in UNITS:
+            if p not in unit or q not in unit:
+                continue
+            others = [i for i in unit if i in b.cand and i not in (p, q)]
+            for k in range(1, 4):
+                for group in combinations(others, k):
+                    digits = virtual.union(*(b.cand[i] for i in group))
+                    if len(digits) != k + 1:
+                        continue
+                    rm = [
+                        (i, d)
+                        for i in others
+                        if i not in group
+                        for d in b.cand[i] & digits
+                    ]
+                    if rm:
+                        return Hint(
+                            "unique rectangle type 3",
+                            f"{names(cells)} would be a deadly {a}/{z} "
+                            f"rectangle unless {name(p)} or {name(q)} holds "
+                            f"one of {sorted(virtual)}; acting as one cell, "
+                            f"they form a naked subset with {names(group)} "
+                            f"on {sorted(digits)} in {unit_name(unit)}",
+                            remove=rm,
+                        )
+    return None
+
+
 def unique_rectangle_type_4(b):
     """Two corners {A,B}; in the other two, A is forced, so B can go.
 
@@ -1346,6 +1454,80 @@ def alternating_inference_chain(b, max_nodes=12):
     )
 
 
+def _follow_singles(b, limit):
+    """Place forced singles until stuck. Return (placements, broken reason)."""
+    placed = []
+    while len(placed) < limit:
+        reason = b.broken()
+        if reason:
+            return placed, reason
+        hint = naked_single(b) or hidden_single(b)
+        if not hint:
+            return placed, None
+        b.apply(hint)
+        placed.append(hint.place)
+    return placed, b.broken()
+
+
+def cell_forcing_chain(b, limit=25):
+    """Follow every option of one cell; whatever they all agree on is true.
+
+    Idea:
+        Pick a cell with two (or three) candidates, say r5c6 = {1,6}. Follow
+        each option separately, making only forced moves (singles):
+          - if r5c6 = 1, then ... r2c4 = 8
+          - if r5c6 = 6, then ... r2c4 = 8
+        One of the options is the real answer, and both lead to r2c4 = 8,
+        so r2c4 = 8 is true. Nothing was guessed: every option was checked.
+
+    How to spot it:
+        Work on paper or with two kinds of marks: write small "a" notes for
+        what follows from the first option and "b" notes for the second.
+        Follow each a few steps. When a cell gets the same digit from both,
+        you can write it in. If one option breaks (a cell or unit runs out
+        of digits), that option is wrong: that's the what-if contradiction.
+
+    This function tries every cell with two or three candidates and returns
+    the shortest pair of branches that agree on a placement.
+    """
+    best = None
+    for cell in sorted(b.cand):
+        if len(b.cand[cell]) > 3:
+            continue
+        branches = []
+        for d in sorted(b.cand[cell]):
+            trial = b.copy()
+            trial.place(cell, d)
+            placed, reason = _follow_singles(trial, limit)
+            if reason:
+                break  # this option breaks: what_if_contradiction covers it
+            branches.append((d, dict(placed)))
+        else:
+            common = set.intersection(*(set(p.items()) for _, p in branches))
+            for target, digit in sorted(common):
+                # Steps needed in the longest branch to reach the target.
+                steps = max(list(p).index(target) + 1 for _, p in branches)
+                if best is None or steps < best[0]:
+                    best = (steps, cell, target, digit, branches)
+    if not best:
+        return None
+    steps, cell, target, digit, branches = best
+    trails = []
+    for d, placed in branches:
+        path = []
+        for c, v in placed.items():
+            path.append(f"{name(c)}={v}")
+            if c == target:
+                break
+        trails.append(f"if {name(cell)}={d}: " + " -> ".join(path))
+    return Hint(
+        "cell forcing chain",
+        f"every option of {name(cell)} leads to {name(target)}={digit} ("
+        + "; ".join(trails) + ")",
+        place=(target, digit),
+    )
+
+
 def what_if_contradiction(b, limit=25):
     """Assume a value, follow only forced singles, and look for a contradiction.
 
@@ -1408,6 +1590,8 @@ TECHNIQUES = [
     hidden_pair,
     naked_triple,
     naked_quad,
+    hidden_triple,
+    hidden_quad,
     x_wing,
     finned_x_wing,
     two_string_kite,
@@ -1419,11 +1603,13 @@ TECHNIQUES = [
     simple_coloring,
     unique_rectangle_type_1,
     unique_rectangle_type_2,
+    unique_rectangle_type_3,
     unique_rectangle_type_4,
     sue_de_coq,
     three_d_medusa,
     als_xz,
     alternating_inference_chain,
+    cell_forcing_chain,
     what_if_contradiction,
 ]
 
