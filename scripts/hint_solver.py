@@ -498,6 +498,87 @@ def swordfish(b):
     return _fish(b, 3, "swordfish")
 
 
+def _finned_fish(b, size, label):
+    """Shared logic for finned X-wings and finned swordfish (see those)."""
+    for d in DIGITS:
+        for base, cover in ((ROWS, COLS), (COLS, ROWS)):
+            lines = [line for line in base if 2 <= len(b.places(line, d)) <= 5]
+            for group in combinations(lines, size):
+                spots = [i for line in group for i in b.places(line, d)]
+                spot_covers = sorted(
+                    {k for i in spots for k, u in enumerate(cover) if i in u}
+                )
+                for covers in combinations(spot_covers, size):
+                    cover_cells = {i for k in covers for i in cover[k]}
+                    fins = [i for i in spots if i not in cover_cells]
+                    if not fins:
+                        continue  # no fin: that's a plain X-wing or swordfish
+                    fin_boxes = [box for box in BOXES if set(fins) <= set(box)]
+                    if not fin_boxes:
+                        continue  # fins must all sit in one box
+                    if any(
+                        not set(b.places(line, d)) & cover_cells
+                        for line in group
+                    ):
+                        continue
+                    base_cells = {i for line in group for i in line}
+                    targets = [
+                        i for i in cover_cells & set(fin_boxes[0])
+                        if i not in base_cells
+                    ]
+                    rm = b.removals(targets, d)
+                    if rm:
+                        return Hint(
+                            label,
+                            f"{d} in "
+                            f"{', '.join(unit_name(l) for l in group)} would be "
+                            f"a {'X-wing' if size == 2 else 'swordfish'} on "
+                            f"{', '.join(unit_name(cover[k]) for k in covers)}, "
+                            f"except for the fin {names(fins)}; cells that "
+                            f"lose {d} either way",
+                            remove=rm,
+                        )
+    return None
+
+
+def finned_x_wing(b):
+    """An X-wing with one or two extra cells (the fin) in a corner's box.
+
+    Idea:
+        Say the 3 in row 2 can only go in column 4 or column 8, and the 3 in
+        row 6 can go in column 4, column 8, or one extra cell r6c9. Without
+        r6c9 it would be an X-wing, clearing columns 4 and 8. With it, there
+        are two cases:
+          - the fin r6c9 is 3, or
+          - it isn't, and the X-wing works, so columns 4 and 8 lose their
+            other 3s.
+        A cell in column 8 that's also in r6c9's box loses its 3 either way:
+        it sees the fin, and it's in an X-wing column.
+
+    How to spot it:
+        When an X-wing almost works but one row has an extra place or two,
+        check whether the extras are all in one box, next to a corner. If
+        so, look only in that box, in the X-wing's columns, outside the two
+        rows. Those cells lose the digit.
+    """
+    return _finned_fish(b, 2, "finned X-wing")
+
+
+def finned_swordfish(b):
+    """A swordfish with extra cells (the fin) all in one box.
+
+    Idea:
+        Same as the finned X-wing, with three lines. Either the fin holds
+        the digit, or the swordfish works. Cells in the swordfish's cover
+        lines that also share the fin's box lose the digit either way.
+
+    How to spot it:
+        Rarely by eye. Look for it when a swordfish almost works except for
+        one or two extra places, all in one box.
+    """
+    return _finned_fish(b, 3, "finned swordfish")
+
+
 def two_string_kite(b):
     """A row pair and a column pair for one digit, joined in a box.
 
@@ -761,6 +842,202 @@ def w_wing(b):
 # Level 6: advanced patterns
 # Stronger tools that expert solvers use before falling back on long chains.
 # =============================================================================
+
+
+def _unique_rectangles(b):
+    """Yield (cells, a, b_digit) for every possible deadly rectangle.
+
+    A rectangle is four empty cells at the corners of two rows and two
+    columns, in exactly two boxes, that all still have digits a and b.
+    """
+    for r1, r2 in combinations(range(9), 2):
+        for c1, c2 in combinations(range(9), 2):
+            cells = [r1 * 9 + c1, r1 * 9 + c2, r2 * 9 + c1, r2 * 9 + c2]
+            if not all(i in b.cand for i in cells):
+                continue
+            boxes = {(i // 27, i % 9 // 3) for i in cells}
+            if len(boxes) != 2:
+                continue
+            common = set.intersection(*(b.cand[i] for i in cells))
+            for a, z in combinations(sorted(common), 2):
+                yield cells, a, z
+
+
+def unique_rectangle_type_1(b):
+    """Three corners of a rectangle are {A,B}: the fourth can't be A or B.
+
+    Idea:
+        This rule relies on the puzzle having exactly one solution, which
+        every proper puzzle does.
+        Picture four cells at the corners of a rectangle, spread over two
+        rows, two columns and two boxes, all {A,B}. If the answer had A, B /
+        B, A in those corners, swapping every A and B would also be a valid
+        answer, because each row, column and box would still have one A and
+        one B. Two answers is impossible, so this "deadly pattern" can't
+        happen.
+        So if three corners are exactly {A,B}, the fourth corner must be
+        something else. Erase A and B from it.
+
+    How to spot it:
+        Look for two cells with the same pair, say {1,5}, in one row (or
+        column), within two boxes. Then look in another row, in the same two
+        columns: if one cell is {1,5} and the other has 1, 5 and more, that
+        last cell isn't 1 or 5.
+    """
+    for cells, a, z in _unique_rectangles(b):
+        extra = [i for i in cells if b.cand[i] != {a, z}]
+        if len(extra) == 1:
+            return Hint(
+                "unique rectangle type 1",
+                f"{names(cells)} would be a deadly {a}/{z} rectangle (two "
+                f"solutions), so {name(extra[0])} isn't {a} or {z}",
+                remove=[(extra[0], a), (extra[0], z)],
+            )
+    return None
+
+
+def unique_rectangle_type_2(b):
+    """Two corners {A,B}, two corners {A,B,C}: one of those two must be C.
+
+    Idea:
+        Relies on the puzzle having one solution (see type 1).
+        Two corners of the rectangle are exactly {A,B}. The other two, in
+        the same row, column or box as each other, are both {A,B,C}. If
+        neither were C, the rectangle would be deadly. So one of them is C,
+        and any cell that sees both of them can't be C.
+
+    How to spot it:
+        Find a rectangle where two corners are a pair like {1,5} and the
+        other two are {1,5,x} with the same x. Erase x from cells that see
+        both of those two corners.
+    """
+    for cells, a, z in _unique_rectangles(b):
+        extra = [i for i in cells if b.cand[i] != {a, z}]
+        if len(extra) != 2:
+            continue
+        p, q = extra
+        if not sees(p, q):
+            continue
+        more = (b.cand[p] - {a, z}, b.cand[q] - {a, z})
+        if more[0] != more[1] or len(more[0]) != 1:
+            continue
+        c = next(iter(more[0]))
+        rm = b.removals(PEERS[p] & PEERS[q], c)
+        if rm:
+            return Hint(
+                "unique rectangle type 2",
+                f"{names(cells)} would be a deadly {a}/{z} rectangle unless "
+                f"{name(p)} or {name(q)} is {c}",
+                remove=rm,
+            )
+    return None
+
+
+def unique_rectangle_type_4(b):
+    """Two corners {A,B}; in the other two, A is forced, so B can go.
+
+    Idea:
+        Relies on the puzzle having one solution (see type 1).
+        Two corners are exactly {A,B}. The other two corners share a row,
+        column or box, and in that unit, A can only go in those two corners.
+        So one of them is A. If the other were B, the rectangle would be
+        deadly. So neither can be B: erase B from both.
+
+    How to spot it:
+        Find a rectangle with two {A,B} corners. Look at the unit holding
+        the other two corners. If one of the pair digits has no other place
+        in that unit, the other pair digit can be erased from both corners.
+    """
+    for cells, a, z in _unique_rectangles(b):
+        extra = [i for i in cells if b.cand[i] != {a, z}]
+        if len(extra) != 2:
+            continue
+        p, q = extra
+        for unit in UNITS:
+            if p not in unit or q not in unit:
+                continue
+            for forced, other in ((a, z), (z, a)):
+                if set(b.places(unit, forced)) == {p, q}:
+                    return Hint(
+                        "unique rectangle type 4",
+                        f"{names(cells)} would be a deadly {a}/{z} rectangle; "
+                        f"{forced} in {unit_name(unit)} must be {name(p)} or "
+                        f"{name(q)}, so neither can be {other}",
+                        remove=[(p, other), (q, other)],
+                    )
+    return None
+
+
+def sue_de_coq(b):
+    """Cells where a box and a line cross, shared out between the two.
+
+    Idea:
+        Take the two or three empty cells where a box and a row (or column)
+        overlap. Say they hold the digits {1,2,5,6}: four digits for two
+        cells. Then find:
+          - some cells elsewhere in the row whose digits (say {1,5}) are all
+            among those four, and
+          - some cells elsewhere in the box whose digits (say {2,6}) are all
+            among those four, with no digit in common with the row cells.
+        If the total number of cells equals the total number of digits,
+        every digit is used exactly once among them: each row-side digit
+        is somewhere in the row part, and each box-side digit in the box
+        part. So:
+          - the row-side digits, and any digit only in the overlap, are used
+            up in the row: erase them from the rest of the row
+          - the box-side digits, and any digit only in the overlap, are used
+            up in the box: erase them from the rest of the box
+
+    How to spot it:
+        Look for a box-line overlap with two cells and four candidates (or
+        three cells and five). Then look for a two-candidate cell in the
+        rest of the row that uses two of those digits, and another in the
+        rest of the box that uses the other two.
+    """
+    for box in BOXES:
+        for line in ROWS + COLS:
+            overlap = [i for i in set(box) & set(line) if i in b.cand]
+            if len(overlap) < 2 or len(set(box) & set(line)) != 3:
+                continue
+            line_rest = [i for i in line if i in b.cand and i not in box]
+            box_rest = [i for i in box if i in b.cand and i not in line]
+            for n in (2, 3):
+                for core in combinations(sorted(overlap), n):
+                    v = set().union(*(b.cand[i] for i in core))
+                    if len(v) < n + 2:
+                        continue
+                    for k in (1, 2):
+                        for la in combinations(line_rest, k):
+                            va = set().union(*(b.cand[i] for i in la))
+                            if not va <= v:
+                                continue
+                            for m in (1, 2):
+                                for bx in combinations(box_rest, m):
+                                    vb = set().union(*(b.cand[i] for i in bx))
+                                    if not vb <= v or va & vb:
+                                        continue
+                                    if n + k + m != len(v):
+                                        continue
+                                    only_core = v - va - vb
+                                    used = set(core) | set(la) | set(bx)
+                                    rm = []
+                                    for d in va | only_core:
+                                        rm += b.removals(line_rest, d, keep=used)
+                                    for d in vb | only_core:
+                                        rm += b.removals(box_rest, d, keep=used)
+                                    if rm:
+                                        return Hint(
+                                            "Sue de Coq",
+                                            f"{names(core)} (where "
+                                            f"{unit_name(box)} meets "
+                                            f"{unit_name(line)}) hold "
+                                            f"{sorted(v)}; {names(la)} take "
+                                            f"{sorted(va)} for the line and "
+                                            f"{names(bx)} take {sorted(vb)} "
+                                            f"for the box",
+                                            remove=rm,
+                                        )
+    return None
 
 
 def three_d_medusa(b):
@@ -1132,12 +1409,18 @@ TECHNIQUES = [
     naked_triple,
     naked_quad,
     x_wing,
+    finned_x_wing,
     two_string_kite,
     xy_wing,
     xyz_wing,
     w_wing,
     swordfish,
+    finned_swordfish,
     simple_coloring,
+    unique_rectangle_type_1,
+    unique_rectangle_type_2,
+    unique_rectangle_type_4,
+    sue_de_coq,
     three_d_medusa,
     als_xz,
     alternating_inference_chain,
