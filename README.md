@@ -97,8 +97,8 @@ python3 scripts/hint_solver.py GRID --solve
   to learn
 - Techniques, simplest first: naked single, hidden single, pointing, claiming,
   naked pair, hidden pair, naked triple, naked quad, X-wing, 2-string kite,
-  XY-wing, XYZ-wing, W-wing, swordfish, simple colouring, alternating inference
-  chain, and what-if contradiction
+  XY-wing, XYZ-wing, W-wing, swordfish, simple colouring, 3D Medusa, ALS-XZ,
+  alternating inference chain, and what-if contradiction
 
 ### Logging
 

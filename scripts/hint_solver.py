@@ -758,7 +758,202 @@ def w_wing(b):
 
 
 # =============================================================================
-# Level 6: chains
+# Level 6: advanced patterns
+# Stronger tools that expert solvers use before falling back on long chains.
+# =============================================================================
+
+
+def three_d_medusa(b):
+    """Colour every candidate linked by strong links, across all digits.
+
+    Idea:
+        Simple colouring looks at one digit. Medusa adds the links inside
+        two-candidate cells, so the colouring jumps between digits too. If
+        r4c4 is {5,6} and coloured "5 is blue", then "6 is green" in that
+        cell. Everything in one network is either all blue-true or all
+        green-true. You don't know which, but you can still find clashes:
+
+          1. Twice in a cell: two candidates of one cell share a colour.
+             A cell holds one digit, so that colour is false.
+          2. Twice in a unit: the same digit appears twice in one unit with
+             the same colour. That colour is false.
+          3. Two colours in a cell: a cell has one blue and one green
+             candidate. One of them is the answer, so erase the cell's
+             uncoloured candidates.
+          4. Two colours elsewhere: an uncoloured candidate sees the same
+             digit in blue and in green. One of those is true, so erase it.
+          5. Two colours, unit and cell: an uncoloured candidate X sits in a
+             cell with a blue candidate, and sees a green X elsewhere. If
+             blue is true the cell is taken; if green is true, X is seen.
+             Either way, erase it.
+          6. Cell emptied by colour: every candidate of an uncoloured cell
+             sees the same digit in one colour. If that colour were true,
+             the cell would be left empty, so that colour is false.
+
+        When a colour is false, every candidate of that colour is erased,
+        and the other colour's candidates all become true.
+
+    How to spot it:
+        Use two coloured pens or two kinds of marks. Start at a pair (a
+        two-candidate cell, or a digit with two places in a unit). Colour one
+        side blue and the other green, and keep spreading along every pair
+        you can reach, across digits. Then check the six rules above. It
+        takes patience on paper, but it tracks both answers at once, which
+        is a no-guessing way to do what a "what if" does.
+    """
+    nodes = [(c, d) for c in sorted(b.cand) for d in sorted(b.cand[c])]
+    # _strong_links_from is defined in the chains section further down.
+    links = {n: _strong_links_from(b, n) for n in nodes}
+
+    def conflict(n, m):
+        """True if candidates n and m can't both be true."""
+        (c1, d1), (c2, d2) = n, m
+        if c1 == c2:
+            return d1 != d2
+        return d1 == d2 and sees(c1, c2)
+
+    done = set()
+    for start in nodes:
+        if start in done or not links[start]:
+            continue
+        colour = {start: 0}
+        todo = [start]
+        while todo:
+            n = todo.pop()
+            for m in links[n]:
+                if m not in colour:
+                    colour[m] = 1 - colour[n]
+                    todo.append(m)
+        done |= set(colour)
+        if len(colour) < 4:
+            continue
+        group = [[n for n in colour if colour[n] == k] for k in (0, 1)]
+        label = ["blue", "green"]
+
+        def false_colour(k, rule):
+            return Hint(
+                f"3D Medusa ({rule})",
+                f"colouring from {name(start[0])}={start[1]}, the "
+                f"{label[k]} candidates "
+                f"({', '.join(f'{name(c)}={d}' for c, d in group[k])}) "
+                f"can't all be true",
+                remove=group[k],
+            )
+
+        # Rules 1 and 2: the same colour twice in a cell, or twice in a unit.
+        for k in (0, 1):
+            for n, m in combinations(group[k], 2):
+                if conflict(n, m):
+                    rule = "twice in a cell" if n[0] == m[0] else "twice in a unit"
+                    return false_colour(k, rule)
+
+        # Rule 6: an uncoloured cell emptied by one colour.
+        for k in (0, 1):
+            for c in sorted(b.cand):
+                if any((c, d) in colour for d in b.cand[c]):
+                    continue
+                if all(any(conflict((c, d), n) for n in group[k])
+                       for d in b.cand[c]):
+                    return false_colour(k, f"cell {name(c)} emptied")
+
+        # Rules 3, 4 and 5: uncoloured candidates that can't be true.
+        rm = []
+        for n in nodes:
+            if n in colour:
+                continue
+            cell, d = n
+            in_cell = {colour[(cell, x)] for x in b.cand[cell]
+                       if (cell, x) in colour}
+            seen_by = {colour[m] for m in colour
+                       if m[1] == d and m[0] != cell and sees(cell, m[0])}
+            if in_cell == {0, 1}:  # rule 3
+                rm.append(n)
+            elif seen_by == {0, 1}:  # rule 4
+                rm.append(n)
+            elif in_cell and seen_by and in_cell != seen_by:  # rule 5
+                rm.append(n)
+        if rm:
+            return Hint(
+                "3D Medusa (two colours)",
+                f"colouring from {name(start[0])}={start[1]}; each of these "
+                f"candidates is ruled out by blue and by green, and one "
+                f"colour must be true",
+                remove=rm,
+            )
+    return None
+
+
+def _almost_locked_sets(b, max_size=4):
+    """All groups of N cells in one unit with exactly N+1 candidates."""
+    found = {}
+    for unit in UNITS:
+        empty = [i for i in unit if i in b.cand]
+        for n in range(1, max_size + 1):
+            for cells in combinations(empty, n):
+                digits = set().union(*(b.cand[i] for i in cells))
+                if len(digits) == n + 1:
+                    found.setdefault(frozenset(cells), digits)
+    return list(found.items())
+
+
+def als_xz(b):
+    """Two almost locked sets joined by one digit, sharing another digit Z.
+
+    Idea:
+        An almost locked set (ALS) is N cells in one unit that hold N+1
+        digits between them. Example: r7c4 {1,5} is a 1-cell ALS (one cell,
+        two digits); r9c1 {1,6,9} and r9c3 {1,6,9} are a 2-cell ALS with 3
+        digits. An ALS is one digit away from being a naked subset: if any
+        one of its digits is removed, the rest are locked in.
+
+        Take two ALSs, A and B, that share two digits, X and Z:
+          - X is "restricted": every X in A sees every X in B, so at most
+            one of the sets can hold X.
+          - So at least one set has no X. That set loses a digit and
+            becomes locked, so it must contain its Z.
+          - So Z is in A or in B. Any cell that sees every Z in both sets
+            can't be Z.
+
+    How to spot it:
+        This is the hardest pattern to see on a real board. Start from
+        small sets: a two-candidate cell is the simplest ALS. Look for two
+        such sets, in different units, whose shared digit X can't be in
+        both (their X cells see each other). Then look for a second shared
+        digit Z and cells that see all the Zs. An XY-wing is in fact an
+        ALS-XZ with three one-cell sets.
+    """
+    sets = _almost_locked_sets(b)
+    for (a, da), (c, dc) in combinations(sets, 2):
+        if a & c:
+            continue
+        common = da & dc
+        if len(common) < 2:
+            continue
+        for x in sorted(common):
+            ax = [i for i in a if x in b.cand[i]]
+            cx = [i for i in c if x in b.cand[i]]
+            if not all(sees(p, q) for p in ax for q in cx):
+                continue
+            for z in sorted(common - {x}):
+                zs = [i for i in a | c if z in b.cand[i]]
+                targets = [
+                    i for i in b.cand
+                    if i not in a | c and all(sees(i, p) for p in zs)
+                ]
+                rm = b.removals(targets, z)
+                if rm:
+                    return Hint(
+                        "ALS-XZ",
+                        f"set A {names(sorted(a))} holds {sorted(da)} and set "
+                        f"B {names(sorted(c))} holds {sorted(dc)}; they can't "
+                        f"both have {x}, so one is locked and has the {z}",
+                        remove=rm,
+                    )
+    return None
+
+
+# =============================================================================
+# Level 7: chains
 # The general form behind every pattern above. Use these when nothing simpler
 # works.
 # =============================================================================
@@ -943,6 +1138,8 @@ TECHNIQUES = [
     w_wing,
     swordfish,
     simple_coloring,
+    three_d_medusa,
+    als_xz,
     alternating_inference_chain,
     what_if_contradiction,
 ]
