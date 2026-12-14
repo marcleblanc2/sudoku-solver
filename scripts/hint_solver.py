@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 """Explain the next logical step in a Sudoku puzzle, the way a person would.
 
-Standalone hint tool, written in plain Python with no dependencies. It is a
-reference for the human-style solving logic; the Go app does not call it.
+This script is meant to be read. Each solving technique has its own function,
+named after the technique, with comments that explain:
 
-Cells are named rXcY: row X, column Y, both counted from 1 at the top left.
+    - the idea behind it, in plain words
+    - how to spot it on a real board with your pencil marks
+    - why the conclusion is safe
+
+The techniques are listed in TECHNIQUES near the bottom, from simplest to
+hardest. That is also a good order to learn them in, and a good order to look
+for them when you are stuck on a real puzzle.
 
 Usage:
     python3 scripts/hint_solver.py GRID [--notes FILE] [--solve]
@@ -19,10 +25,23 @@ Spaces, newlines and | are ignored, so a 9-line grid works too.
 
 Without --solve, the script prints the next hint only.
 
-Techniques, tried from simplest to hardest:
-    naked single, hidden single, pointing, claiming, naked subset (2-4),
-    hidden pair, X-wing, swordfish, XY-wing, W-wing,
-    alternating inference chain (AIC), "what if" contradiction.
+Words used throughout:
+
+    cell        One of the 81 squares. Named rXcY: row X, column Y, both
+                counted from 1 at the top left. r1c1 is the top-left corner.
+    unit        A row, a column or a 3x3 box. Every unit must contain each
+                digit 1-9 exactly once.
+    peer        Two cells are peers if they share a unit, so they "see" each
+                other and can never hold the same digit.
+    candidate   A digit that could still go in an empty cell: your pencil
+                marks.
+    strong link Two places where, if one is false, the other must be true.
+                Either a cell with exactly two candidates ("it's 3 or 7"), or
+                a digit with exactly two places in a unit ("the 5 in row 4 is
+                in r4c2 or r4c8").
+    weak link   Two places that can't both be true. Either two candidates in
+                the same cell, or the same digit in two cells that see each
+                other.
 """
 
 import argparse
@@ -33,7 +52,7 @@ from itertools import combinations
 
 DIGITS = range(1, 10)
 
-# Every cell index is 0-80, row by row.
+# Cells are numbered 0-80, row by row: 0-8 is row 1, 9-17 is row 2, and so on.
 ROWS = [[r * 9 + c for c in range(9)] for r in range(9)]
 COLS = [[r * 9 + c for r in range(9)] for c in range(9)]
 BOXES = [
@@ -48,12 +67,21 @@ PEERS = [
 
 
 def name(i):
-    """Return the human name of cell index i, such as r1c3."""
+    """Return the human name of cell number i, such as r1c3."""
     return f"r{i // 9 + 1}c{i % 9 + 1}"
 
 
+def names(cells):
+    """Return a comma-separated list of cell names."""
+    return ", ".join(name(i) for i in cells)
+
+
 def unit_name(unit):
-    """Return a human name for a row, column or box."""
+    """Return a human name for a unit: row 4, column 7 or box 5.
+
+    Boxes are numbered 1-9 left to right, top to bottom, so box 1 is the
+    top-left box and box 5 is the centre box.
+    """
     k = UNITS.index(unit)
     if k < 9:
         return f"row {k + 1}"
@@ -63,19 +91,24 @@ def unit_name(unit):
 
 
 def index(cell_name):
-    """Return the cell index for a name such as r1c3."""
+    """Return the cell number for a name such as r1c3."""
     r, c = cell_name.lower().lstrip("r").split("c")
     return (int(r) - 1) * 9 + int(c) - 1
 
 
+def sees(a, b):
+    """True if cells a and b share a row, column or box."""
+    return b in PEERS[a]
+
+
 class Hint:
-    """One logical step: a placement or a set of eliminations, with a reason."""
+    """One logical step: a placement or some eliminations, with the reason."""
 
     def __init__(self, technique, reason, place=None, remove=()):
         self.technique = technique
         self.reason = reason
-        self.place = place  # (cell, digit) or None
-        self.remove = list(remove)  # [(cell, digit), ...]
+        self.place = place  # (cell, digit), or None
+        self.remove = sorted(set(remove))  # [(cell, digit), ...]
 
     def __str__(self):
         if self.place:
@@ -83,13 +116,13 @@ class Hint:
             result = f"{name(cell)} = {digit}"
         else:
             result = "remove " + ", ".join(
-                f"{d} from {name(c)}" for c, d in sorted(self.remove)
+                f"{d} from {name(c)}" for c, d in self.remove
             )
         return f"[{self.technique}] {self.reason}\n  -> {result}"
 
 
 class Board:
-    """A grid of placed digits plus the candidates of every empty cell."""
+    """The placed digits, plus the candidates (pencil marks) of empty cells."""
 
     def __init__(self, grid):
         self.grid = list(grid)
@@ -106,6 +139,7 @@ class Board:
         return b
 
     def place(self, cell, digit):
+        """Write a digit in a cell and erase it from the cell's peers."""
         self.grid[cell] = digit
         del self.cand[cell]
         for p in PEERS[cell]:
@@ -120,8 +154,20 @@ class Board:
                 self.cand[cell].discard(digit)
 
     def places(self, unit, digit):
-        """Return the empty cells in unit that can still hold digit."""
+        """Return the empty cells in a unit that can still hold digit."""
         return [i for i in unit if i in self.cand and digit in self.cand[i]]
+
+    def bivalue_cells(self):
+        """Return the empty cells that have exactly two candidates."""
+        return [i for i in sorted(self.cand) if len(self.cand[i]) == 2]
+
+    def removals(self, cells, digit, keep=()):
+        """Return (cell, digit) for each cell that still has digit."""
+        return [
+            (i, digit)
+            for i in sorted(cells)
+            if i not in keep and i in self.cand and digit in self.cand[i]
+        ]
 
     def broken(self):
         """Return a reason if the board has a contradiction, else None."""
@@ -137,99 +183,235 @@ class Board:
                     return f"{unit_name(unit)} has nowhere for a {d}"
         return None
 
-    def removals(self, cells, digit, keep=()):
-        """Return (cell, digit) pairs for cells that still have digit."""
-        return [
-            (i, digit)
-            for i in cells
-            if i not in keep and i in self.cand and digit in self.cand[i]
-        ]
 
-
-# --- Basic techniques -------------------------------------------------------
+# =============================================================================
+# Level 1: singles
+# These place a digit directly. Always look for them first, and again after
+# every other step, because each placement can create new ones.
+# =============================================================================
 
 
 def naked_single(b):
-    for i, c in sorted(b.cand.items()):
-        if len(c) == 1:
-            d = next(iter(c))
-            return Hint("naked single", f"{name(i)} has only one candidate",
-                        place=(i, d))
+    """A cell with only one candidate left must hold that digit.
+
+    Idea:
+        Every other digit already appears in the cell's row, column or box,
+        so only one digit is left for it.
+
+    How to spot it:
+        Scan your pencil marks for a cell with a single small digit in it.
+        Without pencil marks, pick an empty cell and count which digits its
+        row, column and box already contain. If eight are taken, the ninth
+        goes here.
+    """
+    for i in sorted(b.cand):
+        if len(b.cand[i]) == 1:
+            d = next(iter(b.cand[i]))
+            return Hint(
+                "naked single",
+                f"every digit except {d} is already in the row, column or "
+                f"box of {name(i)}",
+                place=(i, d),
+            )
     return None
 
 
 def hidden_single(b):
+    """A digit with only one possible place in a unit must go there.
+
+    Idea:
+        Every unit needs each digit once. If a digit fits in only one cell of
+        a row, column or box, that cell gets it, even if the cell itself has
+        other candidates too. The digit is "hidden" among them.
+
+    How to spot it:
+        Pick a digit, say 7. Look at one box. Cross out every cell that
+        already has a digit, and every cell whose row or column already has
+        a 7. If only one cell is left, it's the 7. Repeat for every box, then
+        every row and column. This "cross-hatching" finds most early moves.
+    """
     for unit in UNITS:
         for d in DIGITS:
             spots = b.places(unit, d)
             if len(spots) == 1:
                 return Hint(
                     "hidden single",
-                    f"{d} has only one place in {unit_name(unit)}",
+                    f"{name(spots[0])} is the only place left for {d} in "
+                    f"{unit_name(unit)}",
                     place=(spots[0], d),
                 )
     return None
 
 
-def pointing_and_claiming(b):
-    """A digit confined to one box-line overlap clears the rest of the other."""
+# =============================================================================
+# Level 2: box and line interactions
+# These erase pencil marks. They rarely place a digit by themselves, but they
+# often create a single straight away.
+# =============================================================================
+
+
+def pointing(b):
+    """A digit confined to one row or column inside a box clears that line.
+
+    Idea:
+        Say that in box 5, the only places for 1 are all in column 5. The box
+        must have a 1 somewhere, so column 5's 1 is inside box 5. No other
+        cell in column 5, outside the box, can be 1. The box "points" along
+        the line.
+
+    How to spot it:
+        For each box and digit, look at where the digit can go. If all of
+        those cells are in one row (or all in one column), erase that digit
+        from the rest of the row (or column), outside the box.
+    """
     for box in BOXES:
         for line in ROWS + COLS:
             overlap = set(box) & set(line)
             if len(overlap) != 3:
                 continue
             for d in DIGITS:
-                in_box = b.places(box, d)
-                in_line = b.places(line, d)
-                if in_box and set(in_box) <= overlap:
+                spots = b.places(box, d)
+                if spots and set(spots) <= overlap:
                     rm = b.removals(line, d, keep=overlap)
                     if rm:
                         return Hint(
                             "pointing",
-                            f"in {unit_name(box)}, {d} is only in "
-                            f"{unit_name(line)}",
+                            f"in {unit_name(box)}, {d} can only go in "
+                            f"{unit_name(line)}, so the rest of "
+                            f"{unit_name(line)} can't be {d}",
                             remove=rm,
                         )
-                if in_line and set(in_line) <= overlap:
+    return None
+
+
+def claiming(b):
+    """A digit confined to one box inside a row or column clears that box.
+
+    Idea:
+        The reverse of pointing. Say that in column 4, the only places for 6
+        are all inside box 8. Column 4's 6 is in box 8, which means box 8's
+        6 is in column 4. No other cell of box 8 can be 6. The line "claims"
+        the digit for its part of the box.
+
+    How to spot it:
+        For each row and column and each digit, look at where the digit can
+        go. If all those cells are in one box, erase that digit from the rest
+        of the box.
+    """
+    for line in ROWS + COLS:
+        for box in BOXES:
+            overlap = set(box) & set(line)
+            if len(overlap) != 3:
+                continue
+            for d in DIGITS:
+                spots = b.places(line, d)
+                if spots and set(spots) <= overlap:
                     rm = b.removals(box, d, keep=overlap)
                     if rm:
                         return Hint(
                             "claiming",
-                            f"in {unit_name(line)}, {d} is only in "
-                            f"{unit_name(box)}",
+                            f"in {unit_name(line)}, {d} can only go in "
+                            f"{unit_name(box)}, so the rest of "
+                            f"{unit_name(box)} can't be {d}",
                             remove=rm,
                         )
     return None
 
 
-def naked_subset(b):
-    """N cells in a unit with only N candidates between them own those digits."""
-    for size in (2, 3, 4):
-        for unit in UNITS:
-            empty = [i for i in unit if i in b.cand]
-            for cells in combinations(empty, size):
-                digits = set().union(*(b.cand[i] for i in cells))
-                if len(digits) != size:
-                    continue
-                rm = [
-                    (i, d)
-                    for i in empty
-                    if i not in cells
-                    for d in b.cand[i] & digits
-                ]
-                if rm:
-                    label = {2: "pair", 3: "triple", 4: "quad"}[size]
-                    return Hint(
-                        f"naked {label}",
-                        f"{', '.join(map(name, cells))} in {unit_name(unit)} "
-                        f"hold only {sorted(digits)}",
-                        remove=rm,
-                    )
+# =============================================================================
+# Level 3: subsets
+# A group of cells and a group of digits that are locked together.
+# =============================================================================
+
+
+def _naked_subset(b, size, label):
+    """Shared logic for naked pairs, triples and quads (see those functions)."""
+    for unit in UNITS:
+        empty = [i for i in unit if i in b.cand]
+        for cells in combinations(empty, size):
+            digits = set().union(*(b.cand[i] for i in cells))
+            if len(digits) != size:
+                continue
+            rm = [
+                (i, d)
+                for i in empty
+                if i not in cells
+                for d in b.cand[i] & digits
+            ]
+            if rm:
+                return Hint(
+                    label,
+                    f"{names(cells)} in {unit_name(unit)} only hold "
+                    f"{sorted(digits)} between them, so those digits are "
+                    f"used up there",
+                    remove=rm,
+                )
     return None
 
 
+def naked_pair(b):
+    """Two cells in a unit with the same two candidates own those two digits.
+
+    Idea:
+        If r2c2 and r2c4 are both {1,5}, one of them is 1 and the other is 5.
+        We don't know which way round, but the 1 and the 5 of row 2 are used
+        up. No other cell in row 2 can be 1 or 5.
+
+    How to spot it:
+        Look for two cells in the same row, column or box whose pencil marks
+        are the same two digits. Erase those two digits from every other cell
+        in that unit. If the two cells also share a box, clear the box too.
+    """
+    return _naked_subset(b, 2, "naked pair")
+
+
+def naked_triple(b):
+    """Three cells in a unit with only three candidates between them.
+
+    Idea:
+        Same as a naked pair, with three cells and three digits. The cells
+        don't each need all three digits: {1,2}, {2,3}, {1,3} is a triple,
+        because together they only use 1, 2 and 3. Three cells, three digits,
+        so those digits are used up in the unit.
+
+    How to spot it:
+        In a unit, look for three cells whose pencil marks, put together,
+        are only three different digits. Erase those digits from the other
+        cells in the unit.
+    """
+    return _naked_subset(b, 3, "naked triple")
+
+
+def naked_quad(b):
+    """Four cells in a unit with only four candidates between them.
+
+    Idea:
+        The same again, with four cells and four digits. Quads are rare and
+        hard to see. A useful trick: a unit with eight empty cells that has a
+        naked quad also has a hidden quad in the other four cells, which can
+        be easier to notice.
+
+    How to spot it:
+        In a unit, look for four cells whose pencil marks together use only
+        four different digits.
+    """
+    return _naked_subset(b, 4, "naked quad")
+
+
 def hidden_pair(b):
-    """Two digits that fit only in the same two cells own those cells."""
+    """Two digits that fit only in the same two cells of a unit own those cells.
+
+    Idea:
+        If in row 4 the 4 can only go in r4c5 or r4c6, and the 9 can also
+        only go in r4c5 or r4c6, then those two cells hold the 4 and the 9.
+        Any other candidates in those two cells can be erased. The pair is
+        "hidden" among the other pencil marks in those cells.
+
+    How to spot it:
+        In a unit, for each digit, note the cells where it can go. If two
+        digits have exactly the same two cells, erase every other digit from
+        those two cells. After that, they form a naked pair.
+    """
     for unit in UNITS:
         for x, y in combinations(DIGITS, 2):
             spots = b.places(unit, x)
@@ -238,51 +420,237 @@ def hidden_pair(b):
                 if rm:
                     return Hint(
                         "hidden pair",
-                        f"{x} and {y} fit only in {name(spots[0])} and "
-                        f"{name(spots[1])} in {unit_name(unit)}",
+                        f"in {unit_name(unit)}, {x} and {y} can only go in "
+                        f"{names(spots)}, so those cells hold only {x} and "
+                        f"{y}",
                         remove=rm,
                     )
     return None
 
 
-# --- Pattern techniques -----------------------------------------------------
+# =============================================================================
+# Level 4: single-digit patterns
+# Look at one digit at a time and how its possible places connect.
+# =============================================================================
 
 
-def fish(b):
-    """X-wing (2 lines) and swordfish (3 lines)."""
-    for size, label in ((2, "X-wing"), (3, "swordfish")):
-        for d in DIGITS:
-            for base, cover in ((ROWS, COLS), (COLS, ROWS)):
-                lines = [
-                    (line, b.places(line, d))
-                    for line in base
-                    if 2 <= len(b.places(line, d)) <= size
-                ]
-                for group in combinations(lines, size):
-                    cells = {i for _, spots in group for i in spots}
-                    covers = [u for u in cover if set(u) & cells]
-                    if len(covers) != size:
-                        continue
-                    rm = [
-                        x for u in covers for x in b.removals(u, d, keep=cells)
-                    ]
-                    if rm:
-                        names = ", ".join(unit_name(line) for line, _ in group)
-                        return Hint(
-                            label,
-                            f"{d} in {names} is confined to "
-                            f"{', '.join(map(unit_name, covers))}",
-                            remove=rm,
-                        )
+def _fish(b, size, label):
+    """Shared logic for X-wings and swordfish (see those functions)."""
+    for d in DIGITS:
+        for base, cover in ((ROWS, COLS), (COLS, ROWS)):
+            lines = [
+                (line, b.places(line, d))
+                for line in base
+                if 2 <= len(b.places(line, d)) <= size
+            ]
+            for group in combinations(lines, size):
+                cells = {i for _, spots in group for i in spots}
+                covers = [u for u in cover if set(u) & cells]
+                if len(covers) != size:
+                    continue
+                rm = [x for u in covers for x in b.removals(u, d, keep=cells)]
+                if rm:
+                    return Hint(
+                        label,
+                        f"{d} in {', '.join(unit_name(l) for l, _ in group)} "
+                        f"can only go in {', '.join(map(unit_name, covers))}, "
+                        f"so those {size} lines' {d}s fill those "
+                        f"{size} {'columns' if base is ROWS else 'rows'}",
+                        remove=rm,
+                    )
     return None
 
 
+def x_wing(b):
+    """A digit with two places in each of two rows, lined up in two columns.
+
+    Idea:
+        Say the 4 in row 2 can only go in column 3 or column 7, and the 4 in
+        row 8 can also only go in column 3 or column 7. Those four cells form
+        a rectangle. Row 2's 4 and row 8's 4 must sit in opposite corners, so
+        between them they fill column 3's 4 and column 7's 4. No other cell
+        in column 3 or column 7 can be 4.
+        The same works with columns and rows swapped.
+
+    How to spot it:
+        Pick a digit. Find rows where it has exactly two places. If two of
+        those rows have their two places in the same two columns, you have
+        an X-wing. Erase the digit from the rest of those two columns.
+    """
+    return _fish(b, 2, "X-wing")
+
+
+def swordfish(b):
+    """An X-wing with three rows and three columns.
+
+    Idea:
+        Find three rows where a digit has two or three places, and all of
+        those places fall in the same three columns. The three rows need
+        three of that digit, and they can only put them in those three
+        columns, so those columns' copies of the digit are all used. Erase
+        the digit from the rest of those three columns.
+
+    How to spot it:
+        Pick a digit. List the rows where it has two or three places, and
+        note the columns. Look for three rows that only use three columns
+        between them. Swordfish are uncommon, so check X-wings first.
+    """
+    return _fish(b, 3, "swordfish")
+
+
+def two_string_kite(b):
+    """A row pair and a column pair for one digit, joined in a box.
+
+    Idea:
+        Pick a digit, say 5. Suppose:
+          - in column 7, the 5 can only go in r1c7 or r5c7 (string 1)
+          - in row 4, the 5 can only go in r4c5 or r4c8 (string 2)
+          - r5c7 and r4c8 share a box (the "knot")
+        Each string has a 5 at one end. The two knot ends can't both be 5,
+        because they share a box. So at least one 5 is at a far end: r1c7 or
+        r4c5. Any cell that sees both far ends can't be 5. Here that's r1c5,
+        which shares row 1 with r1c7 and column 5 with r4c5.
+
+    How to spot it:
+        Pick a digit. Find a row where it has exactly two places, and a
+        column where it has exactly two places. If one end of each sits in
+        the same box (but not the same cell), look at where the other two
+        ends cross. The cell(s) seeing both of those ends lose the digit.
+    """
+    for d in DIGITS:
+        row_pairs = [b.places(r, d) for r in ROWS if len(b.places(r, d)) == 2]
+        col_pairs = [b.places(c, d) for c in COLS if len(b.places(c, d)) == 2]
+        for row_pair in row_pairs:
+            for col_pair in col_pairs:
+                if set(row_pair) & set(col_pair):
+                    continue
+                for r_knot, r_end in (row_pair, row_pair[::-1]):
+                    for c_knot, c_end in (col_pair, col_pair[::-1]):
+                        same_box = any(
+                            r_knot in box and c_knot in box for box in BOXES
+                        )
+                        if not same_box:
+                            continue
+                        rm = b.removals(PEERS[r_end] & PEERS[c_end], d)
+                        if rm:
+                            return Hint(
+                                "2-string kite",
+                                f"{d} in a row is {name(r_knot)} or "
+                                f"{name(r_end)}, and in a column is "
+                                f"{name(c_knot)} or {name(c_end)}; "
+                                f"{name(r_knot)} and {name(c_knot)} share a "
+                                f"box, so {name(r_end)} or {name(c_end)} is "
+                                f"{d}",
+                                remove=rm,
+                            )
+    return None
+
+
+def simple_coloring(b):
+    """Colour one digit's strong links in two colours, and look for clashes.
+
+    Idea:
+        Pick a digit. Wherever it has exactly two places in a unit, exactly
+        one of the two is the digit. Join those pairs into a network, and
+        colour it in alternating colours, say blue and green: each pair gets
+        one of each. In the whole network, either every blue cell is the
+        digit or every green cell is.
+        Two rules follow:
+          1. Colour wrap: if two cells of the same colour see each other,
+             that colour can't be the digit (both would be). Erase the digit
+             from every cell of that colour.
+          2. Colour trap: a cell outside the network that sees a blue cell
+             and a green cell can't be the digit, because one of those two is.
+
+    How to spot it:
+        Pick a digit with lots of pairs (two places in a row, column or box).
+        Start at one cell, mark it blue, mark its partner green, and keep
+        going along pairs. Then look for the two rules above.
+    """
+    for d in DIGITS:
+        partners = {}
+        for unit in UNITS:
+            spots = b.places(unit, d)
+            if len(spots) == 2:
+                a, c = spots
+                partners.setdefault(a, set()).add(c)
+                partners.setdefault(c, set()).add(a)
+        done = set()
+        for start in sorted(partners):
+            if start in done:
+                continue
+            colour = {start: 0}
+            todo = [start]
+            while todo:
+                cell = todo.pop()
+                for other in partners[cell]:
+                    if other not in colour:
+                        colour[other] = 1 - colour[cell]
+                        todo.append(other)
+            done |= set(colour)
+            if len(colour) < 3:
+                continue
+            groups = [
+                sorted(c for c in colour if colour[c] == k) for k in (0, 1)
+            ]
+            # Rule 1: colour wrap.
+            for k, group in enumerate(groups):
+                if any(sees(x, y) for x, y in combinations(group, 2)):
+                    return Hint(
+                        "simple colouring (colour wrap)",
+                        f"colouring the {d}s, two cells of one colour see "
+                        f"each other, so that colour ({names(group)}) is "
+                        f"not {d}",
+                        remove=b.removals(group, d),
+                    )
+            # Rule 2: colour trap.
+            rm = [
+                (i, d)
+                for i in sorted(b.cand)
+                if d in b.cand[i]
+                and i not in colour
+                and any(sees(i, x) for x in groups[0])
+                and any(sees(i, x) for x in groups[1])
+            ]
+            if rm:
+                return Hint(
+                    "simple colouring (colour trap)",
+                    f"colouring the {d}s gives {names(groups[0])} versus "
+                    f"{names(groups[1])}; one colour is {d}, so cells that "
+                    f"see both colours aren't",
+                    remove=rm,
+                )
+    return None
+
+
+# =============================================================================
+# Level 5: wings
+# Patterns built from cells that have exactly two candidates.
+# =============================================================================
+
+
 def xy_wing(b):
-    """Pivot XY sees wings XZ and YZ: one wing is Z, so cells seeing both lose Z."""
-    pairs = [i for i, c in b.cand.items() if len(c) == 2]
+    """A pivot {X,Y} with wings {X,Z} and {Y,Z}: one wing must be Z.
+
+    Idea:
+        Three cells with two candidates each:
+          - the pivot is {X,Y}
+          - wing 1 is {X,Z} and sees the pivot
+          - wing 2 is {Y,Z} and sees the pivot
+        If the pivot is X, wing 1 can't be X, so wing 1 is Z.
+        If the pivot is Y, wing 2 can't be Y, so wing 2 is Z.
+        Either way one wing is Z, so a cell that sees both wings can't be Z.
+
+    How to spot it:
+        Pick a two-candidate cell as the pivot, say {6,8}. Look along its row,
+        column and box for a cell like {6,7} and another like {8,7}: each
+        shares one digit with the pivot, and both share a third digit (7)
+        with each other. Then find cells that see both wings and erase 7.
+    """
+    pairs = b.bivalue_cells()
     for pivot in pairs:
         x, y = sorted(b.cand[pivot])
-        wings = [i for i in pairs if i in PEERS[pivot]]
+        wings = [i for i in pairs if sees(pivot, i)]
         for w1, w2 in combinations(wings, 2):
             for z in DIGITS:
                 if z in (x, y):
@@ -294,58 +662,110 @@ def xy_wing(b):
                 if rm:
                     return Hint(
                         "XY-wing",
-                        f"pivot {name(pivot)} {{{x},{y}}} with wings "
-                        f"{name(w1)} and {name(w2)}: one wing is {z}",
+                        f"pivot {name(pivot)} is {x} or {y}; wings "
+                        f"{name(w1)} {sorted(b.cand[w1])} and {name(w2)} "
+                        f"{sorted(b.cand[w2])}; whichever the pivot is, one "
+                        f"wing is {z}",
                         remove=rm,
                     )
     return None
 
 
-def strong_links(b, d):
-    """Pairs of cells that are the only two places for d in some unit."""
-    links = []
-    for unit in UNITS:
-        spots = b.places(unit, d)
-        if len(spots) == 2:
-            links.append((tuple(spots), unit))
-    return links
+def xyz_wing(b):
+    """Like an XY-wing, but the pivot also has Z: {X,Y,Z}.
+
+    Idea:
+        The pivot is {X,Y,Z}, wing 1 is {X,Z}, wing 2 is {Y,Z}, and both
+        wings see the pivot. Whatever the pivot is:
+          - X: wing 1 is Z
+          - Y: wing 2 is Z
+          - Z: the pivot itself is Z
+        So Z is in one of the three cells. A cell that sees all three can't
+        be Z. Because it has to see the pivot too, the eliminations are
+        usually in the pivot's box.
+
+    How to spot it:
+        Find a cell with three candidates. Look for two cells it sees with
+        two candidates each, covering its three digits and sharing one digit
+        (Z). Erase Z from cells that see all three.
+    """
+    pairs = b.bivalue_cells()
+    for pivot in sorted(b.cand):
+        if len(b.cand[pivot]) != 3:
+            continue
+        wings = [i for i in pairs if sees(pivot, i)]
+        for w1, w2 in combinations(wings, 2):
+            if b.cand[w1] == b.cand[w2]:
+                continue
+            if b.cand[w1] | b.cand[w2] != b.cand[pivot]:
+                continue
+            shared = b.cand[w1] & b.cand[w2]
+            if len(shared) != 1:
+                continue
+            z = next(iter(shared))
+            rm = b.removals(PEERS[pivot] & PEERS[w1] & PEERS[w2], z)
+            if rm:
+                return Hint(
+                    "XYZ-wing",
+                    f"pivot {name(pivot)} {sorted(b.cand[pivot])} with wings "
+                    f"{name(w1)} {sorted(b.cand[w1])} and {name(w2)} "
+                    f"{sorted(b.cand[w2])}; {z} is in one of the three",
+                    remove=rm,
+                )
+    return None
 
 
 def w_wing(b):
-    """Two XY cells that can't see each other, joined by a strong link on X."""
-    pairs = [i for i, c in b.cand.items() if len(c) == 2]
+    """Two {X,Y} cells that don't see each other, joined by a strong link on X.
+
+    Idea:
+        Say r1c1 and r3c6 are both {1,7}, and in row 2 the 1 can only go in
+        r2c2 or r2c4. r2c2 sees r1c1, and r2c4 sees r3c6.
+        Suppose r1c1 isn't 7. Then it's 1, so r2c2 isn't 1, so r2c4 is 1,
+        so r3c6 isn't 1, so r3c6 is 7. So at least one of r1c1 and r3c6 is
+        7, and a cell that sees both can't be 7.
+
+    How to spot it:
+        Find two cells with the same two candidates that are far apart (not
+        in the same row, column or box). Pick one of the two digits. Look for
+        a unit where that digit has exactly two places, with one place seeing
+        each of your cells. If you find one, the other digit can be erased
+        from cells that see both of your cells.
+    """
+    pairs = b.bivalue_cells()
     for a, c in combinations(pairs, 2):
-        if b.cand[a] != b.cand[c] or c in PEERS[a]:
+        if b.cand[a] != b.cand[c] or sees(a, c):
             continue
-        for x in b.cand[a]:
+        for x in sorted(b.cand[a]):
             y = next(iter(b.cand[a] - {x}))
-            for (s1, s2), unit in strong_links(b, x):
-                for p, q in ((s1, s2), (s2, s1)):
-                    if p in PEERS[a] and q in PEERS[c] and {p, q} & {a, c} == set():
+            for unit in UNITS:
+                spots = b.places(unit, x)
+                if len(spots) != 2 or set(spots) & {a, c}:
+                    continue
+                for p, q in (spots, spots[::-1]):
+                    if sees(p, a) and sees(q, c):
                         rm = b.removals(PEERS[a] & PEERS[c], y)
                         if rm:
                             return Hint(
                                 "W-wing",
                                 f"{name(a)} and {name(c)} are both "
-                                f"{{{x},{y}}}; {x} in {unit_name(unit)} is "
-                                f"{name(p)} or {name(q)}, so one of them is {y}",
+                                f"{{{x},{y}}}; the {x} in {unit_name(unit)} "
+                                f"is {name(p)} or {name(q)}, which see them, "
+                                f"so one of them is {y}",
                                 remove=rm,
                             )
     return None
 
 
-# --- Chains -----------------------------------------------------------------
-#
-# A node is (cell, digit), meaning "cell holds digit".
-# Strong link: if one node is false, the other must be true
-#   (a cell with two candidates, or a digit with two places in a unit).
-# Weak link: if one node is true, the other must be false
-#   (two candidates in one cell, or one digit in two peer cells).
-# A chain that starts and ends with strong links proves at least one end is
-# true, so anything that contradicts both ends can be removed.
+# =============================================================================
+# Level 6: chains
+# The general form behind every pattern above. Use these when nothing simpler
+# works.
+# =============================================================================
 
 
-def strong_neighbours(b, node):
+def _strong_links_from(b, node):
+    """Nodes that must be true if node is false."""
     cell, d = node
     out = []
     if len(b.cand[cell]) == 2:
@@ -359,24 +779,29 @@ def strong_neighbours(b, node):
     return out
 
 
-def weak_neighbours(b, node):
+def _weak_links_from(b, node):
+    """Nodes that must be false if node is true."""
     cell, d = node
-    out = [(cell, x) for x in b.cand[cell] if x != d]
-    out += [(p, d) for p in PEERS[cell] if p in b.cand and d in b.cand[p]]
+    out = [(cell, x) for x in sorted(b.cand[cell]) if x != d]
+    out += [(p, d) for p in sorted(PEERS[cell]) if p in b.cand and d in b.cand[p]]
     return out
 
 
-def chain_removals(b, start, end):
-    """Candidates removed when start or end must be true."""
+def _chain_removals(b, start, end):
+    """What can be erased when at least one of start and end is true."""
     (c1, d1), (c2, d2) = start, end
     if start == end:
         return []
     if d1 == d2:
+        # Same digit at both ends: cells seeing both ends lose that digit.
         return b.removals(PEERS[c1] & PEERS[c2], d1)
     if c1 == c2:
+        # Same cell, two digits: one of them is the answer, erase the rest.
         return [(c1, x) for x in b.cand[c1] if x not in (d1, d2)]
     rm = []
-    if c2 in PEERS[c1]:
+    if sees(c1, c2):
+        # Different digits in two cells that see each other: if c1 isn't d1,
+        # c2 is d2, so c1 can't be d2 either way (and the same the other way).
         if d2 in b.cand[c1]:
             rm.append((c1, d2))
         if d1 in b.cand[c2]:
@@ -384,105 +809,147 @@ def chain_removals(b, start, end):
     return rm
 
 
-def describe_chain(path):
-    parts = [f"{name(path[0][0])}={path[0][1]}"]
-    for k in range(1, len(path)):
-        link = "=" if k % 2 else "-"
-        parts.append(f" {link}{link} {name(path[k][0])}={path[k][1]}")
-    return "".join(parts)
+def alternating_inference_chain(b, max_nodes=12):
+    """Follow strong and weak links in turn; one end of the chain must be true.
 
+    Idea:
+        A "node" is a statement such as "r4c1 is 6". Links connect nodes:
+          - strong (==): if one is false, the other is true
+          - weak (--): if one is true, the other is false
+        Build a chain that starts and ends with a strong link, alternating:
+            A == B -- C == D
+        If A is false, B is true, so C is false, so D is true. So A or D is
+        true. Anything that would contradict both A and D can be erased.
+        Every pattern in this script (wings, kites, colouring) is a short
+        chain like this with a name.
 
-def aic(b, max_nodes=12):
-    """Shortest alternating inference chain that removes something."""
+    How to spot it:
+        Start from a pencil mark you'd like to get rid of. Ask "if this isn't
+        true, what must be?" and follow only the forced answers:
+          - a cell with two candidates: if not this one, the other
+          - a digit with two places in a unit: if not here, there
+        Then switch to "that one is true, so what can't be?" and repeat.
+        Keep chains short: 4 to 8 steps is usually enough.
+
+    This function finds the shortest chain that erases something.
+    """
     best = None
-    for start in [(c, d) for c in sorted(b.cand) for d in sorted(b.cand[c])]:
+    starts = [(c, d) for c in sorted(b.cand) for d in sorted(b.cand[c])]
+    for start in starts:
         queue = deque([[start]])
         seen = {(start, 0)}
         while queue:
             path = queue.popleft()
             if len(path) > max_nodes or (best and len(path) >= len(best[0])):
                 break
-            if len(path) % 2:  # next link must be strong
-                for n in strong_neighbours(b, path[-1]):
+            if len(path) % 2:  # odd length: the next link must be strong
+                for n in _strong_links_from(b, path[-1]):
                     if n in path:
                         continue
                     new = path + [n]
-                    rm = [x for x in chain_removals(b, start, n) if x not in new]
+                    rm = [x for x in _chain_removals(b, start, n) if x not in new]
                     if rm and (best is None or len(new) < len(best[0])):
                         best = (new, rm)
                     if (n, 1) not in seen:
                         seen.add((n, 1))
                         queue.append(new)
-            else:  # next link must be weak
-                for n in weak_neighbours(b, path[-1]):
+            else:  # even length: the next link must be weak
+                for n in _weak_links_from(b, path[-1]):
                     if n not in path and (n, 0) not in seen:
                         seen.add((n, 0))
                         queue.append(path + [n])
-    if best:
-        path, rm = best
-        return Hint(
-            "chain",
-            f"{describe_chain(path)} (== one must be true, -- not both), "
-            f"so {name(path[0][0])}={path[0][1]} or "
-            f"{name(path[-1][0])}={path[-1][1]}",
-            remove=rm,
-        )
-    return None
+    if not best:
+        return None
+    path, rm = best
+    text = f"{name(path[0][0])}={path[0][1]}"
+    for k in range(1, len(path)):
+        link = " == " if k % 2 else " -- "
+        text += f"{link}{name(path[k][0])}={path[k][1]}"
+    return Hint(
+        "alternating inference chain",
+        f"{text} (== if one is false the other is true, -- not both true), "
+        f"so {name(path[0][0])}={path[0][1]} or "
+        f"{name(path[-1][0])}={path[-1][1]}",
+        remove=rm,
+    )
 
 
-def follow_singles(b, limit=25):
-    """Place forced singles until stuck or broken. Return (steps, reason)."""
-    steps = []
-    while len(steps) < limit:
-        reason = b.broken()
-        if reason:
-            return steps, reason
-        hint = naked_single(b) or hidden_single(b)
-        if not hint:
-            return steps, None
-        b.apply(hint)
-        steps.append(hint.place)
-    return steps, None
+def what_if_contradiction(b, limit=25):
+    """Assume a value, follow only forced singles, and look for a contradiction.
 
+    Idea:
+        Pick a cell with two candidates and pretend it's one of them. Then
+        make only forced moves: naked and hidden singles. If that leads to a
+        contradiction (a cell with no candidates, or a unit with nowhere for
+        some digit), the assumption was wrong, so erase it.
+        This isn't guessing. Every step after the assumption is forced, so
+        the contradiction proves the assumption impossible. Any such
+        contradiction can also be written as a chain (see above). Solvers
+        call this a forcing chain or a Nishio.
 
-def what_if(b, limit=25):
-    """Try each value of every two-candidate cell; keep the shortest failure."""
+    How to spot it:
+        Pick a two-candidate cell that sits in a busy area of the board. Say
+        "if this were X", and follow the forced moves in your head. Stop
+        after 8 to 10 steps. If nothing breaks, try the other value or
+        another cell. When something breaks, check rows, columns and boxes:
+        the clash is often a unit with nowhere left for a digit.
+
+    This function tries every two-candidate cell and returns the shortest
+    contradiction it finds.
+    """
     best = None
-    for cell in sorted(b.cand):
-        if len(b.cand[cell]) != 2:
-            continue
+    for cell in b.bivalue_cells():
         for d in sorted(b.cand[cell]):
             trial = b.copy()
             trial.place(cell, d)
-            steps, reason = follow_singles(trial, limit)
+            steps = [(cell, d)]
+            reason = None
+            while len(steps) < limit:
+                reason = trial.broken()
+                if reason:
+                    break
+                hint = naked_single(trial) or hidden_single(trial)
+                if not hint:
+                    break
+                trial.apply(hint)
+                steps.append(hint.place)
             if reason and (best is None or len(steps) < len(best[2])):
-                best = (cell, d, [(cell, d)] + steps, reason)
-    if best:
-        cell, d, steps, reason = best
-        trail = " -> ".join(f"{name(c)}={v}" for c, v in steps)
-        return Hint(
-            "what if",
-            f"if {name(cell)}={d}: {trail}, then {reason}",
-            remove=[(cell, d)],
-        )
-    return None
+                best = (cell, d, steps, reason)
+    if not best:
+        return None
+    cell, d, steps, reason = best
+    trail = " -> ".join(f"{name(c)}={v}" for c, v in steps)
+    return Hint(
+        "what-if contradiction",
+        f"if {name(cell)}={d}: {trail}, and then {reason}",
+        remove=[(cell, d)],
+    )
 
 
+# Tried in this order, simplest first. This is also a good learning order.
 TECHNIQUES = [
     naked_single,
     hidden_single,
-    pointing_and_claiming,
-    naked_subset,
+    pointing,
+    claiming,
+    naked_pair,
     hidden_pair,
-    fish,
+    naked_triple,
+    naked_quad,
+    x_wing,
+    two_string_kite,
     xy_wing,
+    xyz_wing,
     w_wing,
-    aic,
-    what_if,
+    swordfish,
+    simple_coloring,
+    alternating_inference_chain,
+    what_if_contradiction,
 ]
 
 
 def next_hint(b):
+    """Return the simplest hint that applies, or None if stuck."""
     for technique in TECHNIQUES:
         hint = technique(b)
         if hint:
@@ -490,16 +957,16 @@ def next_hint(b):
     return None
 
 
-# --- Brute force, used only to check the puzzle and the notes ---------------
+# =============================================================================
+# Brute force: only used to check the puzzle has one solution, and to warn if
+# your notes have erased a correct digit. It is never used to give hints.
+# =============================================================================
 
 
 def brute_force(grid, limit=2):
-    """Return up to limit solutions by backtracking."""
+    """Return up to limit solutions by trying digits and backing up."""
     grid = list(grid)
     solutions = []
-
-    def fits(i, d):
-        return all(grid[p] != d for p in PEERS[i])
 
     def search():
         if len(solutions) >= limit:
@@ -510,7 +977,7 @@ def brute_force(grid, limit=2):
             solutions.append(grid[:])
             return
         for d in DIGITS:
-            if fits(i, d):
+            if all(grid[p] != d for p in PEERS[i]):
                 grid[i] = d
                 search()
                 grid[i] = 0
@@ -519,7 +986,9 @@ def brute_force(grid, limit=2):
     return solutions
 
 
-# --- Command line -----------------------------------------------------------
+# =============================================================================
+# Command line
+# =============================================================================
 
 
 def parse_grid(text):
@@ -535,8 +1004,9 @@ def main():
     )
     parser.add_argument("grid", help="81 digits, 0 or . for empty")
     parser.add_argument("--notes", help="JSON file of pencil marks")
-    parser.add_argument("--solve", action="store_true",
-                        help="apply hints until solved or stuck")
+    parser.add_argument(
+        "--solve", action="store_true", help="apply hints until solved or stuck"
+    )
     args = parser.parse_args()
 
     board = Board(parse_grid(args.grid))
@@ -557,7 +1027,7 @@ def main():
                 board.cand[i] &= {int(m) for m in str(marks)}
         wrong = [name(i) for i in board.cand if solution[i] not in board.cand[i]]
         if wrong:
-            print("Warning: your notes remove the correct digit from "
+            print("Warning: your notes erase the correct digit from "
                   + ", ".join(wrong))
 
     while board.cand:

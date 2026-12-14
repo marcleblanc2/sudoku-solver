@@ -92,9 +92,13 @@ python3 scripts/hint_solver.py GRID --solve
 - `GRID` is 81 digits read row by row, with `0` or `.` for an empty cell
 - `notes.json` maps cells to pencil marks, such as `{"r1c3": "789"}`
 - Cells are named `rXcY`, row and column counted from 1 at the top left
-- It tries techniques from simplest to hardest: singles, pointing, claiming,
-  naked and hidden subsets, X-wing, swordfish, XY-wing, W-wing, chains, and
-  "what if" contradictions
+- Each technique is its own function, named after it, with comments on the
+  idea, how to spot it by hand, and why it's safe, so you can read the script
+  to learn
+- Techniques, simplest first: naked single, hidden single, pointing, claiming,
+  naked pair, hidden pair, naked triple, naked quad, X-wing, 2-string kite,
+  XY-wing, XYZ-wing, W-wing, swordfish, simple colouring, alternating inference
+  chain, and what-if contradiction
 
 ### Logging
 
