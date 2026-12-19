@@ -103,6 +103,12 @@ python3 scripts/hint_solver.py GRID --solve
   what-if contradiction
 - Unique rectangles assume the puzzle has exactly one solution
 
+### Playing guide
+
+[docs/playing-guide.md](docs/playing-guide.md) reviews a recorded game in
+standard Sudoku terms and sets out a step-by-step method for solving faster,
+with fewer taps.
+
 ### Logging
 
 - Logging uses the OpenTelemetry Logs SDK directly

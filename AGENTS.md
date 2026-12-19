@@ -50,6 +50,9 @@ sudoku-solver/
 ├── Dockerfile
 ├── go.mod
 ├── cmd/sudoku-solver/main.go    # CLI entrypoint
+├── docs/
+│   ├── playing-guide.md         # game review and playbook for human solving
+│   └── images/                  # images used by the docs
 ├── internal/
 │   ├── solver/                  # puzzle solving algorithm
 │   ├── extractor/               # image → 9x9 grid (OCR)
